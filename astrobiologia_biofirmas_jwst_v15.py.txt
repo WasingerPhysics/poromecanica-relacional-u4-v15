@@ -1,0 +1,121 @@
+
+import numpy as np
+from scipy.sparse import csr_matrix
+import matplotlib.pyplot as plt
+
+MU_FRICCION = 0.0350
+GAMMA_UNI = 0.0100
+ALPHA_VACIO = 0.9965
+ALPHA_ECOMP = 1.0 / 137.035999
+GAMMA_ROBIN = 1.5000
+BETA_POZO = 0.1700
+PHI_AUREO = (1.0 + np.sqrt(5.0)) / 2.0
+
+MU_UNIF = MU_FRICCION + ALPHA_ECOMP
+LAMBDA_LOG = float(np.log(1.0 / GAMMA_UNI))
+OMEGA_GARGANTA = ALPHA_VACIO - (LAMBDA_LOG * MU_UNIF)
+VENTANA_AUREA = 1.0 / (PHI_AUREO ** 2)
+
+long_onda_um = np.linspace(0.6, 5.2, 461)
+
+banda_o2_o3 = 0.42 * np.exp(-((long_onda_um - 0.76) ** 2) / (2.0 * (0.04 ** 2))) + 0.55 * np.exp(-((long_onda_um - 4.75) ** 2) / (2.0 * (0.09 ** 2)))
+banda_ch4 = 0.68 * np.exp(-((long_onda_um - 3.32) ** 2) / (2.0 * (0.08 ** 2))) + 0.45 * np.exp(-((long_onda_um - 2.35) ** 2) / (2.0 * (0.07 ** 2)))
+banda_h2o_co2 = 0.75 * np.exp(-((long_onda_um - 1.40) ** 2) / (2.0 * (0.08 ** 2))) + 0.85 * np.exp(-((long_onda_um - 2.75) ** 2) / (2.0 * (0.10 ** 2))) + 0.95 * np.exp(-((long_onda_um - 4.30) ** 2) / (2.0 * (0.11 ** 2)))
+
+espectro_abiotico = 1.0 + 0.85 * banda_h2o_co2 + 0.05 * banda_ch4
+espectro_biosfera_u4 = 1.0 + 0.85 * banda_h2o_co2 + (OMEGA_GARGANTA * 1.15) * (banda_o2_o3 + banda_ch4)
+
+planetas = ['Venus\n(Invernadero)', 'Marte\n(Seco)', 'TRAPPIST-1e\n(Zona Hab.)', 'K2-18b\n(Hycean)', 'Tierra\n(Biósfera)']
+flujo_exergia_estelar = np.array([0.92, 0.14, 0.39, 0.44, 0.382], dtype=float)
+desequilibrio_L12 = np.array([0.04, 0.08, 0.62, 0.71, 0.94], dtype=float)
+
+indice_biofirma_psi = []
+n_especies = 24
+pos_esp = np.linspace(0.0, 1.0, n_especies)
+dist_esp = np.abs(pos_esp[:, None] - pos_esp[None, :])
+
+for idx_p in range(len(planetas)):
+    f_ex = float(flujo_exergia_estelar.item(idx_p))
+    l_12 = float(desequilibrio_L12.item(idx_p))
+    ajuste_aureo = np.exp(-((f_ex - VENTANA_AUREA) ** 2) / (2.0 * (0.28 ** 2)))
+    
+    filas, cols, vals = [], [], []
+    for i in range(n_especies):
+        for j in range(n_especies):
+            d_ij = float(dist_esp.item((i, j)))
+            if i != j and d_ij <= 0.35:
+                a_ij = ALPHA_VACIO * ((1.0 + GAMMA_ROBIN * (d_ij ** 2)) ** (-MU_UNIF))
+                w_ij = (1.0 / ((d_ij + 0.05) ** a_ij)) * (0.15 + 0.85 * l_12 * ajuste_aureo)
+                filas.append(i); cols.append(j); vals.append(w_ij)
+    A = csr_matrix((vals, (filas, cols)), shape=(n_especies, n_especies)).toarray()
+    gr = np.sum(A, axis=1) + 1e-12
+    D_is = np.diag(1.0 / np.sqrt(gr))
+    L_n = np.eye(n_especies) - (D_is @ A @ D_is)
+    gap_atm = float((np.sort(np.real(np.linalg.eigvalsh(L_n))) / 2.0).item(1))
+    psi_val = float(np.clip((gap_atm / 0.086) * l_12 * ajuste_aureo, 0.02, 0.95))
+    indice_biofirma_psi.append(psi_val)
+
+psi_arr = np.array(indice_biofirma_psi)
+
+print("=" * 78)
+print("   ASTROBIOLOGÍA Y DETECCIÓN DE BIOFIRMAS EXOPLANETARIAS (U4 - v15.0)")
+print("=" * 78)
+print(f"    Ventana Exergética Óptima Biósfera : 1/φ² = {VENTANA_AUREA:.4f} | Umbral Garganta Ω = {OMEGA_GARGANTA:.4f}")
+print("-" * 78)
+for nom, val in zip(['Venus', 'Marte', 'TRAPPIST-1e', 'K2-18b', 'Tierra'], psi_arr):
+    estado = "BIOFIRMA ACTIVA (> Ω)" if val >= OMEGA_GARGANTA else ("CANDIDATO TRANSICIÓN" if val >= 0.45 else "EQUILIBRIO ABIÓTICO")
+    print(f"--> {nom:<14} : Índice Biofirma Ψ_bio = {val:.4f}  [{estado}]")
+print("=" * 78)
+
+fig1 = plt.figure(figsize=(13.5, 4.9), dpi=300)
+
+ax1 = fig1.add_subplot(1, 2, 1)
+ax1.plot(long_onda_um, espectro_abiotico, '--', color='gray', lw=2.0, label='Atmósfera Abiótica ($\\mathrm{H_2O + CO_2}$ en equilibrio)')
+ax1.plot(long_onda_um, espectro_biosfera_u4, '-', color='navy', lw=2.4, label='Espectro Transmisión JWST con Biósfera ($L_{12}$ activo)')
+ax1.annotate('Par Desequilibrio\n$\\mathrm{O_2/O_3 + CH_4}$', xy=(3.32, 1.66), xytext=(2.85, 2.08),
+             arrowprops=dict(arrowstyle='->', color='crimson', lw=1.5), fontsize=8, color='crimson', fontweight='bold')
+ax1.set_title('A. Espectro Sintético JWST: Desequilibrio Químico ($U_4$)')
+ax1.set_xlabel('Longitud de Onda $\\lambda$ [$\\mu$m]'); ax1.set_ylabel('Profundidad de Tránsito Relativa [u.a.]')
+ax1.set_ylim(0.9, 2.75); ax1.legend(fontsize=7.6, loc='upper left'); ax1.grid(True, alpha=0.3)
+
+ax2 = fig1.add_subplot(1, 2, 2)
+colores_bar = ['slategray', 'peru', 'steelblue', 'teal', 'forestgreen']
+ax2.bar(planetas, psi_arr, color=colores_bar, width=0.50, edgecolor='black')
+ax2.axhline(OMEGA_GARGANTA, color='crimson', ls='--', lw=1.8, label=f'Umbral Vida Confirmada ($\\Omega_{{garganta}}$ = {OMEGA_GARGANTA:.4f})')
+ax2.axhline(0.45, color='darkorange', ls=':', lw=1.6, label='Zona Candidatos en Desequilibrio Parcial')
+ax2.set_title('B. Índice Relacional de Biofirma $\\Psi_{bio}$ en Exoplanetas')
+ax2.set_ylabel('Índice Termodinámico de Biofirma $\\Psi_{bio}$')
+ax2.tick_params(axis='x', labelsize=8.2)
+ax2.set_ylim(0, 1.15); ax2.legend(fontsize=7.5, loc='upper left'); ax2.grid(True, axis='y', alpha=0.3)
+
+plt.tight_layout()
+plt.savefig('fig1_v15_biofirmas_espectro_jwst.png', dpi=300)
+plt.close(fig1)
+
+flujo_grid = np.linspace(0.05, 1.0, 100)
+deseq_grid = np.linspace(0.0, 1.0, 100)
+F_M, D_M = np.meshgrid(flujo_grid, deseq_grid)
+PSI_MAP = np.clip(D_M * np.exp(-((F_M - VENTANA_AUREA) ** 2) / (2.0 * (0.28 ** 2))) * 1.02, 0.0, 1.0)
+
+fig2 = plt.figure(figsize=(12.0, 4.8), dpi=300)
+ax2a = fig2.add_subplot(1, 1, 1)
+cp = ax2a.contourf(F_M, D_M, PSI_MAP, levels=20, cmap='viridis')
+plt.colorbar(cp, ax=ax2a, label='Índice Termodinámico de Biofirma $\\Psi_{bio}$')
+cs = ax2a.contour(F_M, D_M, PSI_MAP, levels=[OMEGA_GARGANTA], colors='crimson', linewidths=2.2, linestyles='--')
+ax2a.clabel(cs, inline=True, fontsize=8.5, fmt='Frontera Vida Ω = %.3f')
+
+nombres_cortos = ['Venus', 'Marte', 'TRAPPIST-1e', 'K2-18b', 'Tierra']
+for i in range(len(nombres_cortos)):
+    ax2a.scatter(float(flujo_exergia_estelar.item(i)), float(desequilibrio_L12.item(i)), color='white', edgecolor='black', s=80, zorder=6)
+    offset_y = 6 if nombres_cortos[i] == 'Venus' else 4
+    ax2a.annotate(nombres_cortos[i], (float(flujo_exergia_estelar.item(i)), float(desequilibrio_L12.item(i))),
+                  xytext=(-12 if nombres_cortos[i] == 'Venus' else 6, offset_y), textcoords='offset points', color='white', fontweight='bold', fontsize=8.5)
+
+ax2a.axvline(VENTANA_AUREA, color='gold', ls=':', lw=1.6, label=f'Ventana Exergética Áurea ($1/\\phi^2$ = {VENTANA_AUREA:.3f})')
+ax2a.set_title('Diagrama de Fase Astrobiológico $U_4$: Desequilibrio Ortogonal vs. Flujo Estelar')
+ax2a.set_xlabel('Flujo Exergético Estelar Normalizado'); ax2a.set_ylabel('Acoplamiento Desequilibrio Atmosférico ($L_{12}$)')
+ax2a.legend(fontsize=8.2, loc='center right')
+
+plt.tight_layout()
+plt.savefig('fig2_v15_clasificacion_exoplanetas_u4.png', dpi=300)
+plt.close(fig2)
